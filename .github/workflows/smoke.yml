@@ -21,14 +21,25 @@ jobs:
         run: python -m pytest tests/ -v
 
   self-test:
-    # Calls the live API only when the BLACKWALL_API_KEY secret is set.
-    # Skip the secret on PRs from forks; this is fine — unit-tests cover the gating logic.
-    if: ${{ github.event_name == 'push' && github.repository == 'bluetieroperations-create/blackwall-forecast-action' }}
+    # Guard pattern: GitHub Actions can't reference `secrets.X` directly in
+    # `if:`, so we expose it via env to a job-level guard step that decides
+    # whether to actually call the live API. Without the secret, the job
+    # passes harmlessly with a "skipped" annotation instead of failing red.
     runs-on: ubuntu-latest
     needs: unit-tests
+    if: ${{ github.event_name == 'push' && github.repository == 'bluetieroperations-create/blackwall-forecast-action' }}
+    env:
+      HAS_KEY: ${{ secrets.BLACKWALL_API_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
-      - name: Use this action against itself (observe mode)
+
+      - name: Skip notice (no live key configured)
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::notice title=Self-test skipped::BLACKWALL_API_KEY secret is not set on this repo. The unit-tests job (above) covered the gating logic with a mocked SDK. To enable the live self-test, add a repo secret named BLACKWALL_API_KEY at https://github.com/${{ github.repository }}/settings/secrets/actions"
+
+      - name: Live forecast against this action (observe mode)
+        if: env.HAS_KEY == 'true'
         uses: ./
         with:
           api-key: ${{ secrets.BLACKWALL_API_KEY }}
