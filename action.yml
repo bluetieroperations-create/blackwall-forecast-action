@@ -1,0 +1,109 @@
+name: 'BLACK_WALL Forecast'
+description: 'Pre-action risk check for CI/CD payloads. Gate Terraform plans, DB migrations, and deploy scripts via the /forecast endpoint. Returns GO / CAUTION / STOP plus a verifiable Ed25519-signed receipt.'
+author: 'BlueTier Operations'
+
+branding:
+  icon: 'shield'
+  color: 'yellow'
+
+inputs:
+  api-key:
+    description: 'BLACK_WALL API key (bw_live_...). Get one at https://blackwalltier.com/dashboard/keys — free tier requires no card.'
+    required: true
+  action:
+    description: 'What this workflow step is about to do. Free-form is fine; the model uses it as the action classifier. Examples: terraform_apply, db_migrate, ecs_deploy, helm_upgrade, ansible_play.'
+    required: true
+  inputs-file:
+    description: 'Path to a file containing the structural payload — e.g. a `terraform show -json plan.tfplan` output or a migration .sql file. Mutually exclusive with `inputs-json`. The file is read and shipped as-is (truncated to max-input-bytes).'
+    required: false
+    default: ''
+  inputs-json:
+    description: 'Inline JSON of the structural payload. Mutually exclusive with `inputs-file`. Use this when the payload is already structured (e.g. you composed it from `jq`).'
+    required: false
+    default: ''
+  context:
+    description: 'Optional JSON object of extra context (e.g. {"environment":"prod","actor":"github-actions"}). Helps the model judge intent.'
+    required: false
+    default: '{}'
+  mode:
+    description: '"observe" (log only, never fail the step) or "enforce" (fail the step on STOP). Default: enforce. Start in observe for a few runs to calibrate, then flip to enforce.'
+    required: false
+    default: 'enforce'
+  caution-action:
+    description: 'How to treat CAUTION verdicts in enforce mode: "block" (fail the step) or "allow" (continue with warning). Default: block.'
+    required: false
+    default: 'block'
+  fail-on-error:
+    description: 'If the forecast API itself errors (network, 5xx, rate limit), should the step fail? Default: true. CI/CD has different threat model than agents — failing closed is the safer default for production gates.'
+    required: false
+    default: 'true'
+  max-input-bytes:
+    description: 'Truncate the structural payload over this size before sending. Defaults to 32768 (32KB). Raise carefully — every byte over costs tokens.'
+    required: false
+    default: '32768'
+  base-url:
+    description: 'Override the BLACK_WALL base URL (for self-hosted/staging). Default: https://blackwalltier.com.'
+    required: false
+    default: 'https://blackwalltier.com'
+
+outputs:
+  recommendation:
+    description: 'The verdict: GO, CAUTION, or STOP.'
+    value: ${{ steps.run.outputs.recommendation }}
+  risk-score:
+    description: 'Risk score 0-100.'
+    value: ${{ steps.run.outputs.risk-score }}
+  reversibility:
+    description: 'REVERSIBLE / RECOVERABLE / IRREVERSIBLE.'
+    value: ${{ steps.run.outputs.reversibility }}
+  gate:
+    description: 'AUTO / CONFIRM / HUMAN_REQUIRED.'
+    value: ${{ steps.run.outputs.gate }}
+  forecast-id:
+    description: 'The forecast UUID. Pair with /admin/forecasts/<id> for the full record.'
+    value: ${{ steps.run.outputs.forecast-id }}
+  receipt-id:
+    description: 'Ed25519-signed receipt id. Verifiable offline against https://blackwalltier.com/.well-known/blackwall-signing-keys.json or via POST /api/v1/receipts/verify.'
+    value: ${{ steps.run.outputs.receipt-id }}
+  red-flags-json:
+    description: 'JSON array of red flags surfaced by the verdict (severity, code, message).'
+    value: ${{ steps.run.outputs.red-flags-json }}
+  blocked:
+    description: '"true" if the action would block in enforce mode (STOP, or CAUTION with caution-action=block). "false" otherwise.'
+    value: ${{ steps.run.outputs.blocked }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.x'
+    - name: Install blackwall-sdk
+      shell: bash
+      run: |
+        python -m pip install --quiet --disable-pip-version-check 'blackwall-sdk>=0.1.0,<1.0.0'
+    - name: Run forecast
+      id: run
+      shell: bash
+      env:
+        BW_API_KEY: ${{ inputs.api-key }}
+        BW_BASE_URL: ${{ inputs.base-url }}
+        BW_ACTION: ${{ inputs.action }}
+        BW_INPUTS_FILE: ${{ inputs.inputs-file }}
+        BW_INPUTS_JSON: ${{ inputs.inputs-json }}
+        BW_CONTEXT: ${{ inputs.context }}
+        BW_MODE: ${{ inputs.mode }}
+        BW_CAUTION_ACTION: ${{ inputs.caution-action }}
+        BW_FAIL_ON_ERROR: ${{ inputs.fail-on-error }}
+        BW_MAX_INPUT_BYTES: ${{ inputs.max-input-bytes }}
+        # Surface the workflow context as default forecast `context` keys so
+        # the model has somewhere to anchor "what kind of run is this."
+        BW_GH_REPO: ${{ github.repository }}
+        BW_GH_REF: ${{ github.ref }}
+        BW_GH_SHA: ${{ github.sha }}
+        BW_GH_WORKFLOW: ${{ github.workflow }}
+        BW_GH_ACTOR: ${{ github.actor }}
+        BW_GH_EVENT: ${{ github.event_name }}
+      run: |
+        python "${GITHUB_ACTION_PATH}/run_forecast.py"

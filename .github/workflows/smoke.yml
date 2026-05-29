@@ -1,0 +1,37 @@
+name: smoke
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.x' }
+      - name: Install pytest
+        run: pip install pytest
+      - name: Run unit tests (mocked SDK)
+        run: python -m pytest tests/ -v
+
+  self-test:
+    # Calls the live API only when the BLACKWALL_API_KEY secret is set.
+    # Skip the secret on PRs from forks; this is fine — unit-tests cover the gating logic.
+    if: ${{ github.event_name == 'push' && github.repository == 'bluetieroperations-create/blackwall-forecast-action' }}
+    runs-on: ubuntu-latest
+    needs: unit-tests
+    steps:
+      - uses: actions/checkout@v4
+      - name: Use this action against itself (observe mode)
+        uses: ./
+        with:
+          api-key: ${{ secrets.BLACKWALL_API_KEY }}
+          action: ping
+          inputs-json: '{"note":"self-test from smoke.yml"}'
+          mode: observe
